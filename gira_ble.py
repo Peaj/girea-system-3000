@@ -175,7 +175,7 @@ class GiraBLEClient:
                     BleakClient, 
                     device, 
                     self.name,
-                    pair=True,
+                    pair=False,
                     timeout=60,
                     max_attempts=5
                 )

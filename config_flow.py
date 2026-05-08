@@ -13,7 +13,7 @@ from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.device_registry import format_mac
 from bleak import BLEDevice, BleakClient, BleakError
-from bleak_retry_connector import establish_connection
+from bleak_retry_connector import BleakNotFoundError, establish_connection
 
 from .const import DOMAIN
 
@@ -54,7 +54,7 @@ class GireaSystem3000ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 BleakClient,
                 device,
                 name,
-                pair=True,
+                pair=False,
                 timeout=60,
                 max_attempts=5,
             )
@@ -66,6 +66,14 @@ class GireaSystem3000ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 )
                 return False
             return True
+        except (BleakError, BleakNotFoundError, TimeoutError) as err:
+            _LOGGER.warning(
+                "Unable to validate Gira device %s (%s) with bleak-retry-connector: %s",
+                name,
+                address,
+                err,
+            )
+            return False
         finally:
             if client and client.is_connected:
                 await client.disconnect()
