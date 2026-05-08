@@ -9,13 +9,13 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.components import bluetooth
 from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.device_registry import format_mac
 from bleak import BleakClient, BleakError
+from bleak_retry_connector import establish_connection
 
 from .const import DOMAIN
-from .gira_ble import GiraBLEClient
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -30,6 +30,27 @@ class GireaSystem3000ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._discovered_device_info: BluetoothServiceInfoBleak | None = None
         self._discovered_address: str | None = None
         self._discovered_name: str | None = None
+
+    async def _async_validate_device_connection(self, address: str, name: str) -> bool:
+        """Validate that the device can be connected through HA's BLE connector."""
+        client: BleakClient | None = None
+        device = bluetooth.async_ble_device_from_address(self.hass, address)
+        if not device:
+            return False
+
+        try:
+            client = await establish_connection(
+                BleakClient,
+                device,
+                name,
+                pair=True,
+                timeout=60,
+                max_attempts=5,
+            )
+            return client.is_connected
+        finally:
+            if client and client.is_connected:
+                await client.disconnect()
 
     async def async_step_bluetooth(
         self, discovery_info: BluetoothServiceInfoBleak
@@ -64,14 +85,8 @@ class GireaSystem3000ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             name = user_input.get("name", self._discovered_name)
 
             try:
-                # Attempt to connect to validate the device
-                device = bluetooth.async_ble_device_from_address(self.hass, address)
-                if not device:
+                if not await self._async_validate_device_connection(address, name):
                     errors["base"] = "cannot_connect"
-                else:
-                    async with BleakClient(device) as client:
-                        if not client.is_connected:
-                            errors["base"] = "cannot_connect"
             except (BleakError, Exception):
                 _LOGGER.exception(
                     "Failed to connect to Gira device at %s during name step.", address
@@ -109,13 +124,11 @@ class GireaSystem3000ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._abort_if_unique_id_configured()
 
             try:
-                device = bluetooth.async_ble_device_from_address(self.hass, address)
-                if not device:
+                if not await self._async_validate_device_connection(
+                    address,
+                    name or f"Gira Shutter {address[-5:].replace(':', '')}",
+                ):
                     errors["base"] = "cannot_connect"
-                else:
-                    async with BleakClient(device) as client:
-                        if not client.is_connected:
-                            errors["base"] = "cannot_connect"
             except (BleakError, Exception):
                 _LOGGER.exception("Failed to connect to Gira device at %s during manual setup.", address)
                 errors["base"] = "cannot_connect"
