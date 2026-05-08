@@ -12,7 +12,7 @@ from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.device_registry import format_mac
-from bleak import BleakClient, BleakError
+from bleak import BLEDevice, BleakClient, BleakError
 from bleak_retry_connector import establish_connection
 
 from .const import DOMAIN
@@ -31,14 +31,25 @@ class GireaSystem3000ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._discovered_address: str | None = None
         self._discovered_name: str | None = None
 
-    async def _async_validate_device_connection(self, address: str, name: str) -> bool:
+    async def _async_validate_device_connection(
+        self, address: str, name: str, device: BLEDevice | None = None
+    ) -> bool:
         """Validate that the device can be connected through HA's BLE connector."""
         client: BleakClient | None = None
-        device = bluetooth.async_ble_device_from_address(self.hass, address)
+        device = device or bluetooth.async_ble_device_from_address(self.hass, address)
         if not device:
+            _LOGGER.warning(
+                "Unable to validate Gira device at %s: no Bluetooth device found in Home Assistant",
+                address,
+            )
             return False
 
         try:
+            _LOGGER.debug(
+                "Validating Gira device %s (%s) with bleak-retry-connector",
+                name,
+                address,
+            )
             client = await establish_connection(
                 BleakClient,
                 device,
@@ -47,7 +58,14 @@ class GireaSystem3000ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 timeout=60,
                 max_attempts=5,
             )
-            return client.is_connected
+            if not client.is_connected:
+                _LOGGER.warning(
+                    "Unable to validate Gira device %s (%s): connection returned disconnected client",
+                    name,
+                    address,
+                )
+                return False
+            return True
         finally:
             if client and client.is_connected:
                 await client.disconnect()
@@ -68,6 +86,7 @@ class GireaSystem3000ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         self._discovered_address = address
         self._discovered_name = name
+        self._discovered_device_info = discovery_info
 
         # Redirect to the new `name` step to allow the user to change the name
         self.context["title_placeholders"] = {"name": name}
@@ -85,7 +104,14 @@ class GireaSystem3000ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             name = user_input.get("name", self._discovered_name)
 
             try:
-                if not await self._async_validate_device_connection(address, name):
+                if not await self._async_validate_device_connection(
+                    address,
+                    name,
+                    self._discovered_device_info.device
+                    if self._discovered_device_info
+                    and self._discovered_device_info.address.lower() == address.lower()
+                    else None,
+                ):
                     errors["base"] = "cannot_connect"
             except (BleakError, Exception):
                 _LOGGER.exception(
